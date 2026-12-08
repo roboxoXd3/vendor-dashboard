@@ -3,41 +3,45 @@
  * which proxy to the BeSmart Django API. Session = httpOnly Django JWT cookies.
  */
 class CookieAuthService {
-  // Step 1: request an email OTP code
-  async requestOtp(email) {
+  async _post(url, body) {
     try {
-      const response = await fetch('/api/auth/request-otp', {
+      const response = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email }),
+        credentials: 'include',
+        body: JSON.stringify(body),
       })
       const data = await response.json().catch(() => ({}))
       if (!response.ok) {
-        return { success: false, error: data.error || 'Could not send the code.', status: response.status }
+        return { success: false, error: data.error || 'Request failed.', status: response.status }
       }
-      return { success: true, message: data.message }
+      return { success: true, ...data }
     } catch (error) {
       return { success: false, error: error.message }
     }
   }
 
-  // Step 2: verify the OTP code and establish the session
-  async verifyOtp(email, code) {
-    try {
-      const response = await fetch('/api/auth/vendor-login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({ email, code }),
-      })
-      const data = await response.json().catch(() => ({}))
-      if (!response.ok) {
-        return { success: false, error: data.error || 'Verification failed.', status: response.status }
-      }
-      return data // { success, user, vendor, requiresApproval/approved/needsApplication }
-    } catch (error) {
-      return { success: false, error: error.message }
-    }
+  // Email + password sign-in -> { success, user, vendor, requiresApproval/approved/needsApplication }
+  async signIn(email, password) {
+    return this._post('/api/auth/vendor-login', { email, password })
+  }
+
+  // Create account: details + password, then the emailed code (signs in on success)
+  async startSignup(fullName, email, password) {
+    return this._post('/api/auth/signup', { fullName, email, password })
+  }
+
+  async verifySignup(email, code) {
+    return this._post('/api/auth/signup/verify', { email, code })
+  }
+
+  // Forgot password: emailed code, then a new password
+  async requestPasswordReset(email) {
+    return this._post('/api/auth/forgot-password', { email })
+  }
+
+  async resetPassword(email, code, password) {
+    return this._post('/api/auth/reset-password', { email, code, password })
   }
 
   // Validate session token from cookies (via BFF -> Django)

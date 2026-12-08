@@ -161,42 +161,27 @@ export function AuthProvider({ children }) {
     }
   }, [stopSessionRefreshTimer])
 
-  // Step 1 of login: send an email OTP code
-  const requestOtp = async (email) => {
-    setError(null)
-    const result = await cookieAuthService.requestOtp(email)
-    if (!result.success) setError(result.error)
-    return result
+  // Turn a successful sign-in / sign-up response into session state + routing hint
+  const finishSignIn = (data) => {
+    if (!data.success) {
+      setError(data.error || 'Sign-in failed')
+      return { success: false, error: data.error || 'Sign-in failed' }
+    }
+    setUser(data.user || null)
+    setVendor(data.vendor || null)
+    setSessionToken('cookie_based')
+    authInitializedRef.current = true
+    if (data.vendor?.status === 'approved') startSessionRefreshTimer()
+    if (data.needsApplication) return { success: true, requiresApplication: true, user: data.user }
+    if (data.requiresApproval) return { success: true, requiresApproval: true, vendor: data.vendor }
+    return { success: true, user: data.user, vendor: data.vendor }
   }
 
-  // Step 2 of login: verify the code and establish the session
-  const verifyOtp = async (email, code) => {
+  const withLoading = async (fn) => {
     try {
       setLoading(true)
       setError(null)
-
-      const data = await cookieAuthService.verifyOtp(email, code)
-      if (!data.success) {
-        setError(data.error || 'Verification failed')
-        return { success: false, error: data.error || 'Verification failed' }
-      }
-
-      setUser(data.user || null)
-      setVendor(data.vendor || null)
-      setSessionToken('cookie_based')
-      authInitializedRef.current = true
-
-      if (data.vendor?.status === 'approved') {
-        startSessionRefreshTimer()
-      }
-
-      if (data.needsApplication) {
-        return { success: true, requiresApplication: true, user: data.user }
-      }
-      if (data.requiresApproval) {
-        return { success: true, requiresApproval: true, vendor: data.vendor }
-      }
-      return { success: true, user: data.user, vendor: data.vendor }
+      return await fn()
     } catch (err) {
       setError(err.message)
       return { success: false, error: err.message }
@@ -204,6 +189,12 @@ export function AuthProvider({ children }) {
       setLoading(false)
     }
   }
+
+  // Email + password sign-in (no email code)
+  const signIn = (email, password) => withLoading(async () => finishSignIn(await cookieAuthService.signIn(email, password)))
+
+  // Create account, step 2: the emailed code creates the account and signs in
+  const verifySignup = (email, code) => withLoading(async () => finishSignIn(await cookieAuthService.verifySignup(email, code)))
 
   const validateCurrentSession = async () => {
     if (!sessionToken) return false
@@ -241,8 +232,8 @@ export function AuthProvider({ children }) {
     loading,
     error,
     sessionToken,
-    requestOtp,
-    verifyOtp,
+    signIn,
+    verifySignup,
     signOut,
     handleSessionExpired,
     refreshSession,
