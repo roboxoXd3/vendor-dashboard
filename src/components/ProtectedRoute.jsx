@@ -4,7 +4,6 @@ import { useRouter } from 'next/navigation'
 import { useEffect, useState } from 'react'
 import VendorApplication from './VendorApplication'
 import VendorResubmissionForm from './VendorResubmissionForm'
-import { getSupabase } from '@/lib/supabase'
 
 export default function ProtectedRoute({ children }) {
   const { user, vendor, loading, error, sessionToken, validateCurrentSession } = useAuth()

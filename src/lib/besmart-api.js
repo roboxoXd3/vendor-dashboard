@@ -1,177 +1,13 @@
-import { cookies } from 'next/headers'
-import { getSupabaseServer, getSupabaseClient } from '@/lib/supabase-server'
+import { getBesmartBaseUrl, getBesmartAuthToken } from '@/lib/besmart-auth'
 import { isValidProductId } from '@/lib/validators'
 
-export { isValidProductId }
-
-export function getBesmartBaseUrl() {
-  return (
-    process.env.BESMART_API_URL ||
-    process.env.NEXT_PUBLIC_BESMART_API_URL ||
-    'https://api.xbesmart.com'
-  )
-}
-
-function parseDeviceInfo(deviceInfo) {
-  if (!deviceInfo) return {}
-  if (typeof deviceInfo === 'string') {
-    try {
-      return JSON.parse(deviceInfo)
-    } catch {
-      return {}
-    }
-  }
-  return deviceInfo
-}
-
-async function getSessionFromCookie() {
-  const cookieStore = await cookies()
-  const sessionToken = cookieStore.get('vendor_session_token')?.value
-
-  if (!sessionToken) {
-    return { error: 'Authentication required', status: 401 }
-  }
-
-  const supabase = getSupabaseServer()
-  const { data: sessionData, error } = await supabase
-    .from('vendor_sessions')
-    .select('*')
-    .eq('session_token', sessionToken)
-    .eq('is_active', true)
-    .gt('expires_at', new Date().toISOString())
-    .order('created_at', { ascending: false })
-    .limit(1)
-    .single()
-
-  if (error || !sessionData) {
-    return { error: 'Invalid or expired session', status: 401 }
-  }
-
-  return { sessionData }
-}
-
-async function persistDeviceInfo(sessionId, deviceInfo) {
-  const supabase = getSupabaseServer()
-  await supabase
-    .from('vendor_sessions')
-    .update({
-      device_info: deviceInfo,
-      updated_at: new Date().toISOString(),
-    })
-    .eq('id', sessionId)
-}
-
-// Deduplicate concurrent Supabase JWT refreshes for the same vendor session.
-// Parallel product create / media uploads near JWT expiry used to race refresh
-// tokens (often single-use) and surface intermittent 401 "invalid session".
-const supabaseRefreshLocks = new Map()
-
-/** Refresh Supabase JWT using stored refresh_token; returns fresh access_token */
-async function refreshSupabaseAccessToken(sessionData) {
-  const lockKey = sessionData.id
-  const existing = supabaseRefreshLocks.get(lockKey)
-  if (existing) {
-    return existing
-  }
-
-  const refreshPromise = (async () => {
-    const deviceInfo = parseDeviceInfo(sessionData.device_info)
-    const refreshToken = deviceInfo.supabase_refresh_token
-
-    if (!refreshToken) {
-      return deviceInfo.supabase_access_token?.trim() || null
-    }
-
-    try {
-      const supabaseClient = getSupabaseClient()
-      const { data, error } = await supabaseClient.auth.refreshSession({
-        refresh_token: refreshToken,
-      })
-
-      if (error || !data?.session?.access_token) {
-        console.error('⚠️ Supabase token refresh failed:', error?.message)
-        return deviceInfo.supabase_access_token?.trim() || null
-      }
-
-      const updatedDeviceInfo = {
-        ...deviceInfo,
-        supabase_access_token: data.session.access_token,
-        supabase_refresh_token: data.session.refresh_token,
-      }
-
-      await persistDeviceInfo(sessionData.id, updatedDeviceInfo)
-      return data.session.access_token
-    } catch (err) {
-      console.error('⚠️ Supabase token refresh error:', err)
-      return deviceInfo.supabase_access_token?.trim() || null
-    } finally {
-      supabaseRefreshLocks.delete(lockKey)
-    }
-  })()
-
-  supabaseRefreshLocks.set(lockKey, refreshPromise)
-  return refreshPromise
-}
-
-// Decodes (without verifying — verification happens server-side on the
-// BeSmart API) the exp claim of a JWT so we can skip the Supabase refresh
-// round-trip when the cached access token is still comfortably valid.
-// Every besmartRequest() call used to unconditionally hit Supabase's auth
-// endpoint before reaching Django, adding a network round-trip to every
-// single API call on every page — this cuts that out for the common case.
-function getJwtExpiryMs(token) {
-  try {
-    const payload = token.split('.')[1]
-    const json = JSON.parse(Buffer.from(payload, 'base64').toString('utf8'))
-    return typeof json.exp === 'number' ? json.exp * 1000 : null
-  } catch {
-    return null
-  }
-}
-
-const TOKEN_REFRESH_SKEW_MS = 2 * 60 * 1000 // refresh if expiring within 2 minutes
-
-export async function getBesmartAuthToken({ forceRefresh = false } = {}) {
-  const result = await getSessionFromCookie()
-  if (result.error) {
-    return result
-  }
-
-  const deviceInfo = parseDeviceInfo(result.sessionData.device_info)
-  const cachedToken = deviceInfo.supabase_access_token?.trim() || null
-  const cachedExpiry = cachedToken ? getJwtExpiryMs(cachedToken) : null
-  const cachedTokenIsFresh =
-    !forceRefresh && cachedExpiry != null && cachedExpiry - Date.now() > TOKEN_REFRESH_SKEW_MS
-
-  let accessToken = null
-  if (cachedTokenIsFresh) {
-    accessToken = cachedToken
-  } else if (deviceInfo.supabase_refresh_token || forceRefresh) {
-    accessToken = await refreshSupabaseAccessToken(result.sessionData)
-  }
-  if (!accessToken) {
-    accessToken = cachedToken
-  }
-
-  if (!accessToken) {
-    return {
-      error: 'Missing BeSmart auth token. Please log out and log in again.',
-      status: 401,
-    }
-  }
-
-  return { accessToken, sessionData: result.sessionData }
-}
+export { isValidProductId, getBesmartBaseUrl, getBesmartAuthToken }
 
 async function executeBesmartFetch(path, options, accessToken) {
   const url = `${getBesmartBaseUrl()}${path}`
   const headers = new Headers(options.headers || {})
   headers.set('Authorization', `Bearer ${accessToken}`)
-
-  return fetch(url, {
-    ...options,
-    headers,
-  })
+  return fetch(url, { ...options, headers })
 }
 
 export async function besmartRequest(path, options = {}) {
@@ -182,7 +18,7 @@ export async function besmartRequest(path, options = {}) {
 
   let response = await executeBesmartFetch(path, options, auth.accessToken)
 
-  // Retry once with a fresh token if BeSmart rejects auth
+  // Retry once with a freshly refreshed token if Django rejects auth.
   if (response.status === 401 || response.status === 403) {
     const refreshed = await getBesmartAuthToken({ forceRefresh: true })
     if (!refreshed.error && refreshed.accessToken !== auth.accessToken) {
