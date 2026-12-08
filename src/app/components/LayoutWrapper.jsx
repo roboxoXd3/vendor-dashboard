@@ -10,7 +10,6 @@ export default function LayoutWrapper({ children }) {
   const noLayoutRoutes = [
     "/",
     "/vendor-pending",
-    "/test-connection",
     "/reset-password",
     "/auth/forgot-password",
     "/auth/reset-password",

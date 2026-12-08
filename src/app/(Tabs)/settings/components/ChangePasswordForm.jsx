@@ -1,15 +1,10 @@
 import { useState } from "react";
 import toast from "react-hot-toast";
-import { getSupabase } from "@/lib/supabase";
 
 import { FaEye, FaEyeSlash, FaKey, FaLock } from "react-icons/fa6";
 
-// Was previously entirely fake: it checked the "current password" against a
-// hardcoded mock string and, on "success", only updated local React state —
-// no API call was ever made, so a vendor's real account password was never
-// changed despite the "✅ Password updated successfully" message. Now
-// verifies the current password via a real Supabase sign-in and updates it
-// via supabase.auth.updateUser().
+// Changes the signed-in vendor's password via the BeSmart API
+// (/api/auth/change-password -> Django, which checks the current password).
 export default function ChangePasswordForm({ userEmail, onNewPasswordChange }) {
   const [form, setForm] = useState({
     currentPassword: "",
@@ -59,24 +54,15 @@ export default function ChangePasswordForm({ userEmail, onNewPasswordChange }) {
 
     setSubmitting(true);
     try {
-      const supabase = getSupabase();
-
-      // Supabase has no standalone "verify current password" call — the
-      // established pattern is to re-authenticate with it.
-      const { error: verifyError } = await supabase.auth.signInWithPassword({
-        email: userEmail,
-        password: form.currentPassword,
+      const res = await fetch("/api/auth/change-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ currentPassword: form.currentPassword, newPassword: form.newPassword }),
       });
-      if (verifyError) {
-        toast.error("Incorrect current password");
-        return;
-      }
-
-      const { error: updateError } = await supabase.auth.updateUser({
-        password: form.newPassword,
-      });
-      if (updateError) {
-        toast.error(updateError.message || "Failed to update password");
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast.error(/current password/i.test(data.error || "") ? "Incorrect current password" : data.error || "Failed to update password");
         return;
       }
 
